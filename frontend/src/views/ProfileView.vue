@@ -23,6 +23,12 @@ const leaveTypeLabels = {
   COMPENSATORY: 'Compensatorio'
 };
 
+const roleLabel = computed(() => {
+  if (props.user.role === 'SUPERADMIN') return 'Superadmin Global';
+  if (props.user.role === 'ADMIN') return 'Administrador';
+  return 'Colaborador';
+});
+
 const isProtectedRootAdmin = computed(
   () => (props.user.username || '').trim().toLowerCase() === 'admin'
 );
@@ -316,13 +322,19 @@ onMounted(loadProfileContext);
             <span
               class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200/70"
             >
-              {{ user.role === 'ADMIN' ? 'Administrador' : 'Colaborador' }}
+              {{ roleLabel }}
+            </span>
+            <span
+              v-if="user.area_name"
+              class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-orange-50 text-orange-700 border border-orange-200/70"
+            >
+              {{ user.area_name }}
             </span>
             <span
               v-if="user.is_generalist"
               class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-teal-50 text-teal-700 border border-teal-200/70"
             >
-              Generalista TI
+              Generalista
             </span>
           </div>
           <p class="text-xs text-slate-400 mt-1">@{{ user.username }}</p>

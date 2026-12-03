@@ -8,6 +8,11 @@ import ColorPickerModal from '../components/ColorPickerModal.vue';
 const props = defineProps({ user: Object });
 const emit = defineEmits(['balance-updated', 'color-updated']);
 
+const isSuperAdmin = computed(() => props.user?.role === 'SUPERADMIN');
+const isAdminOrSuperAdmin = computed(
+  () => props.user?.role === 'ADMIN' || props.user?.role === 'SUPERADMIN'
+);
+
 const now = new Date();
 const year = ref(now.getFullYear());
 const month = ref(now.getMonth() + 1);
@@ -15,6 +20,9 @@ const requests = ref([]);
 const allRequests = ref([]);
 const holidays = ref([]);
 const usersList = ref([]);
+const areas = ref([]);
+const selectedAreaId = ref('');
+
 const modalOpen = ref(false);
 const selectedDate = ref('');
 const editingRequest = ref(null);
@@ -65,6 +73,11 @@ function getInitial(name) {
   return (name || 'C').trim().charAt(0).toUpperCase();
 }
 
+const filteredUsersList = computed(() => {
+  if (!isSuperAdmin.value || selectedAreaId.value === '') return usersList.value;
+  return usersList.value.filter((u) => u.area_id === Number(selectedAreaId.value));
+});
+
 const usersById = computed(() => {
   const map = new Map();
   for (const u of usersList.value) {
@@ -82,7 +95,11 @@ const teamPresence = computed(() => {
   const monthStartIso = formatLocalIso(new Date(today.getFullYear(), today.getMonth(), 1));
   const monthEndIso = formatLocalIso(new Date(today.getFullYear(), today.getMonth() + 1, 0));
 
-  const source = allRequests.value.length > 0 ? allRequests.value : requests.value;
+  let source = allRequests.value.length > 0 ? allRequests.value : requests.value;
+  if (isSuperAdmin.value && selectedAreaId.value !== '') {
+    source = source.filter((r) => r.area_id === Number(selectedAreaId.value));
+  }
+
   const upcomingWeek = [];
   const thisMonth = [];
 
@@ -138,15 +155,24 @@ function handleOutsideClick(event) {
 }
 
 async function loadCalendar() {
-  const [calData, usersData, allData] = await Promise.all([
-    api(`/vacations/calendar?year=${year.value}&month=${month.value}`),
+  const areaQuery =
+    isSuperAdmin.value && selectedAreaId.value !== ''
+      ? `&area_id=${Number(selectedAreaId.value)}`
+      : '';
+
+  const [calData, usersData, allData, areasData] = await Promise.all([
+    api(`/vacations/calendar?year=${year.value}&month=${month.value}${areaQuery}`),
     api('/users'),
-    api('/vacations/all').catch(() => [])
+    api('/vacations/all').catch(() => []),
+    isSuperAdmin.value ? api('/areas').catch(() => []) : Promise.resolve([])
   ]);
   requests.value = calData.requests;
   holidays.value = calData.holidays;
   usersList.value = usersData;
   allRequests.value = allData || [];
+  if (isSuperAdmin.value) {
+    areas.value = areasData || [];
+  }
 }
 
 onMounted(async () => {
@@ -162,7 +188,7 @@ onUnmounted(() => {
   document.removeEventListener('click', handleOutsideClick);
 });
 
-watch([year, month], loadCalendar);
+watch([year, month, selectedAreaId], loadCalendar);
 
 function prevMonth() {
   if (month.value === 1) {
@@ -229,7 +255,15 @@ function onSaved({ userId, newBalance }) {
           </svg>
         </div>
         <div>
-          <p class="text-xs font-medium text-slate-500">Saldo acumulado disponible</p>
+          <div class="flex items-center gap-2">
+            <p class="text-xs font-medium text-slate-500">Saldo acumulado disponible</p>
+            <span
+              v-if="user.area_name"
+              class="px-2 py-0.2 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200/70"
+            >
+              {{ user.area_name }}
+            </span>
+          </div>
           <div class="flex items-baseline gap-1.5 mt-0.5">
             <span class="text-2xl font-bold text-slate-900 tracking-tight tabular-nums leading-none">
               {{ user.current_balance }}
@@ -240,7 +274,18 @@ function onSaved({ userId, newBalance }) {
       </div>
 
       <!-- Acciones derechas -->
-      <div class="flex items-center gap-2.5 self-stretch sm:self-auto justify-end">
+      <div class="flex flex-wrap items-center gap-2.5 self-stretch sm:self-auto justify-end">
+        <select
+          v-if="isSuperAdmin && areas.length > 0"
+          v-model="selectedAreaId"
+          class="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200/90 text-xs font-bold text-slate-800 outline-none focus:border-orange-500 cursor-pointer"
+        >
+          <option value="">Todas las áreas</option>
+          <option v-for="a in areas" :key="a.id" :value="a.id">
+            {{ a.name }} ({{ a.code }})
+          </option>
+        </select>
+
         <button
           v-if="!isCurrentMonth"
           @click="goToToday"
@@ -267,9 +312,9 @@ function onSaved({ userId, newBalance }) {
       :month="month"
       :requests="requests"
       :holidays="holidays"
-      :users-list="usersList"
+      :users-list="filteredUsersList"
       :current-user-id="user.id"
-      :is-admin="user.role === 'ADMIN'"
+      :is-admin="isAdminOrSuperAdmin"
       @prev-month="prevMonth"
       @next-month="nextMonth"
       @select-date="openNewModal"
@@ -449,7 +494,7 @@ function onSaved({ userId, newBalance }) {
       :initial-date="selectedDate"
       :edit-request="editingRequest"
       :current-user="user"
-      :users-list="usersList"
+      :users-list="filteredUsersList"
       :holidays="holidays"
       @close="modalOpen = false"
       @saved="onSaved"

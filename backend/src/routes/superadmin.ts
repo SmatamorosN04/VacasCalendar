@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db } from '../db/connection.js';
@@ -75,24 +75,8 @@ function getAllUserTables() {
 }
 
 export default async function superadminRoutes(fastify: FastifyInstance) {
-  // Protección estricta: ÚNICAMENTE el usuario con username === 'admin' (ignora rol ADMIN de otros usuarios)
-  fastify.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply) => {
-    const appAny = fastify as unknown as {
-      authenticate?: (req: FastifyRequest, rep: FastifyReply) => Promise<void>;
-    };
-
-    if (typeof appAny.authenticate === 'function') {
-      await appAny.authenticate(request, reply);
-      if (reply.sent) return;
-    }
-
-    const user = (request as unknown as { user?: { username?: string } }).user;
-    if (!user || user.username?.trim().toLowerCase() !== 'admin') {
-      return reply
-        .status(403)
-        .send({ message: 'Acceso restringido exclusivamente al usuario "admin".' });
-    }
-  });
+  // Protección estricta: ÚNICAMENTE usuarios con rol 'SUPERADMIN'
+  fastify.addHook('preHandler', fastify.requireSuperAdmin);
 
   // 1. Resumen general de la BD y lista de tablas
   fastify.get('/overview', async () => {

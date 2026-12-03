@@ -3,10 +3,13 @@ import fastifyJwt from '@fastify/jwt';
 import { preHandlerHookHandler } from 'fastify';
 import { env } from '../config/env.js';
 
+export type UserRole = 'SUPERADMIN' | 'ADMIN' | 'EMPLOYEE';
+
 export interface JwtUserPayload {
   id: number;
   username: string;
-  role: 'ADMIN' | 'EMPLOYEE';
+  role: UserRole;
+  area_id: number | null;
 }
 
 declare module '@fastify/jwt' {
@@ -20,6 +23,7 @@ declare module 'fastify' {
   interface FastifyInstance {
     authenticate: preHandlerHookHandler;
     requireAdmin: preHandlerHookHandler;
+    requireSuperAdmin: preHandlerHookHandler;
   }
 }
 
@@ -40,8 +44,19 @@ export const authPlugin = fp(async (fastify) => {
   fastify.decorate('requireAdmin', async (request, reply) => {
     try {
       await request.jwtVerify();
-      if (request.user.role !== 'ADMIN') {
+      if (request.user.role !== 'ADMIN' && request.user.role !== 'SUPERADMIN') {
         return reply.status(403).send({ message: 'Acceso restringido a administradores.' });
+      }
+    } catch {
+      return reply.status(401).send({ message: 'No autorizado.' });
+    }
+  });
+
+  fastify.decorate('requireSuperAdmin', async (request, reply) => {
+    try {
+      await request.jwtVerify();
+      if (request.user.role !== 'SUPERADMIN') {
+        return reply.status(403).send({ message: 'Acceso exclusivo para Superadministrador.' });
       }
     } catch {
       return reply.status(401).send({ message: 'No autorizado.' });

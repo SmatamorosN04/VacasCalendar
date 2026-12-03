@@ -28,10 +28,17 @@ const leaveTypeLabels = {
   COMPENSATORY: 'Compensatorio'
 };
 
-// Acceso exclusivo al usuario con username === 'admin' (no por rol ADMIN)
-const isSuperAdminUser = computed(
-  () => user.value?.username?.trim().toLowerCase() === 'admin'
+const isSuperAdminUser = computed(() => user.value?.role === 'SUPERADMIN');
+const isAdminOrSuperAdmin = computed(
+  () => user.value?.role === 'ADMIN' || user.value?.role === 'SUPERADMIN'
 );
+
+const headerAreaLabel = computed(() => {
+  if (!user.value) return 'TI';
+  if (user.value.area_code) return user.value.area_code;
+  if (user.value.area_name) return user.value.area_name;
+  return isSuperAdminUser.value ? 'Global' : 'Equipo';
+});
 
 const userInitials = computed(() => {
   if (!user.value?.name) return 'U';
@@ -194,7 +201,7 @@ onMounted(loadSession);
               </svg>
             </div>
             <span class="font-bold text-sm sm:text-base text-slate-900 tracking-tight">
-              Vacaciones <span class="text-orange-600">TI</span>
+              Vacaciones <span class="text-orange-600">{{ headerAreaLabel }}</span>
             </span>
           </button>
 
@@ -236,7 +243,7 @@ onMounted(loadSession);
             </button>
 
             <button
-              v-if="user.role === 'ADMIN'"
+              v-if="isAdminOrSuperAdmin"
               @click="activeTab = 'admin'"
               :class="[
                 'flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 cursor-pointer',
@@ -306,7 +313,15 @@ onMounted(loadSession);
               {{ userInitials }}
             </span>
             <div class="text-left hidden sm:block">
-              <p class="text-xs font-semibold text-slate-800 leading-none">{{ user.name }}</p>
+              <div class="flex items-center gap-1.5">
+                <p class="text-xs font-semibold text-slate-800 leading-none">{{ user.name }}</p>
+                <span
+                  v-if="user.area_code"
+                  class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-200/80 text-slate-700"
+                >
+                  {{ user.area_code }}
+                </span>
+              </div>
               <p class="text-[11px] text-slate-500 mt-0.5 tabular-nums">
                 Saldo: <span class="font-bold text-orange-600">{{ user.current_balance }}d</span>
               </p>
@@ -350,7 +365,7 @@ onMounted(loadSession);
           Mi Perfil
         </button>
         <button
-          v-if="user.role === 'ADMIN'"
+          v-if="isAdminOrSuperAdmin"
           @click="activeTab = 'admin'"
           :class="['px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer', activeTab === 'admin' ? 'bg-orange-50 text-orange-700' : 'text-slate-500']"
         >
@@ -383,7 +398,7 @@ onMounted(loadSession);
         @user-updated="(u) => Object.assign(user, u)"
       />
       <AdminView
-        v-else-if="activeTab === 'admin' && user.role === 'ADMIN'"
+        v-else-if="activeTab === 'admin' && isAdminOrSuperAdmin"
         :current-user="user"
       />
       <SuperAdminView
@@ -487,7 +502,7 @@ onMounted(loadSession);
 
     <footer class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 text-center select-none">
       <p class="text-[11px] text-slate-400/50 tracking-wide">
-        &copy; {{ currentYear }} VacasCalendar by Sergio Matamoros 1.5
+        &copy; {{ currentYear }} VacasCalendar by Sergio Matamoros 1.6
       </p>
     </footer>
   </div>

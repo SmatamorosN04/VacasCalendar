@@ -84,20 +84,33 @@ function hasWeekendRuleApplied(req) {
   return false;
 }
 
-function isWeekendIso(dateStr) {
-  const dow = parseLocal(dateStr).getDay();
-  return dow === 0 || dow === 6;
+function isSundayIso(dateStr) {
+  return parseLocal(dateStr).getDay() === 0;
 }
 
-function isNonWorkingIso(dateStr) {
-  return isWeekendIso(dateStr) || holidayMap.value.has(dateStr);
+function isSaturdayIso(dateStr) {
+  return parseLocal(dateStr).getDay() === 6;
+}
+
+function isStandardNonWorkingIso(dateStr) {
+  const dow = parseLocal(dateStr).getDay();
+  return dow === 0 || dow === 6 || holidayMap.value.has(dateStr);
+}
+
+// Determina si una solicitud debe renderizarse en esa celda:
+// - Domingos nunca.
+// - Días hábiles normales siempre que estén dentro del rango.
+// - Sábados y feriados solo si la solicitud fue registrada específicamente en ese día o empieza/termina allí.
+function isReqVisibleOnCell(req, dateStr) {
+  if (!req || dateStr < req.start_date || dateStr > req.end_date) return false;
+  if (isSundayIso(dateStr)) return false;
+  if (!isStandardNonWorkingIso(dateStr)) return true;
+  return req.start_date === dateStr || req.end_date === dateStr;
 }
 
 function getRequestsForDate(dateStr) {
-  if (isNonWorkingIso(dateStr)) return [];
-  return (props.requests || []).filter(
-    (req) => dateStr >= req.start_date && dateStr <= req.end_date
-  );
+  if (isSundayIso(dateStr)) return [];
+  return (props.requests || []).filter((req) => isReqVisibleOnCell(req, dateStr));
 }
 
 const flatDays = computed(() => {
@@ -110,15 +123,17 @@ const flatDays = computed(() => {
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${props.year}-${String(props.month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const dow = new Date(Date.UTC(props.year, props.month - 1, d)).getUTCDay();
-    const isWeekend = dow === 0 || dow === 6;
+    const isSunday = dow === 0;
+    const isSaturday = dow === 6;
     const holiday = holidayMap.value.get(dateStr) || null;
-    const isBlocked = isWeekend || Boolean(holiday);
+    const isBlocked = isSunday;
 
     list.push({
       day: d,
       dateStr,
       isToday: dateStr === todayStr.value,
-      isWeekend,
+      isSunday,
+      isSaturday,
       holiday,
       isBlocked,
       dayRequests: isBlocked ? [] : getRequestsForDate(dateStr)
@@ -132,30 +147,26 @@ const weeks = computed(() => {
   const result = [];
   for (let w = 0; w < flatDays.value.length; w += 7) {
     const daysSlice = flatDays.value.slice(w, w + 7);
-    const workingDaysSlice = daysSlice.slice(0, 5).filter(Boolean);
-    const workWeekStart = workingDaysSlice[0]?.dateStr;
-    const workWeekEnd = workingDaysSlice[workingDaysSlice.length - 1]?.dateStr;
+    // Columnas 0..5 corresponden a Lun..Sáb (solo domingo col 6 queda excluido)
+    const activeDaysSlice = daysSlice.slice(0, 6).filter(Boolean);
+    const weekStart = activeDaysSlice[0]?.dateStr;
+    const weekEnd = activeDaysSlice[activeDaysSlice.length - 1]?.dateStr;
 
     const bars = [];
     let rowCount = 0;
 
-    if (workWeekStart && workWeekEnd) {
+    if (weekStart && weekEnd) {
       for (const req of props.requests || []) {
-        if (req.end_date < workWeekStart || req.start_date > workWeekEnd) continue;
+        if (req.end_date < weekStart || req.start_date > weekEnd) continue;
 
-        // Dividir la semana en tramos contiguos de días hábiles no feriados
         const segments = [];
         let currentSeg = null;
 
-        for (let colIdx = 0; colIdx < 5; colIdx++) {
+        for (let colIdx = 0; colIdx < 6; colIdx++) {
           const cell = daysSlice[colIdx];
-          const isCoveredWorkday =
-            cell &&
-            !cell.isBlocked &&
-            cell.dateStr >= req.start_date &&
-            cell.dateStr <= req.end_date;
+          const isCovered = cell && isReqVisibleOnCell(req, cell.dateStr);
 
-          if (isCoveredWorkday) {
+          if (isCovered) {
             if (!currentSeg) {
               currentSeg = {
                 startCol: colIdx + 1,
@@ -288,7 +299,7 @@ function getTypeFullLabel(type) {
 
       <span class="inline-flex items-center gap-1.5 sm:ml-auto px-2.5 py-1 rounded-full bg-purple-50/80 border border-purple-200/70 text-purple-700 font-medium shrink-0">
         <span class="w-2 h-2 rounded-full bg-purple-500"></span>
-        Feriado NI (bloqueado)
+        Feriado / Sáb (reposición obligatoria)
       </span>
     </div>
 
@@ -297,7 +308,7 @@ function getTypeFullLabel(type) {
     <!-- ========================================== -->
     <div class="md:hidden">
       <div class="grid grid-cols-7 bg-slate-50/80 text-center text-[11px] font-bold text-slate-400 py-2 border-b border-slate-200/70">
-        <div v-for="(d, idx) in weekDaysShort" :key="d" :class="idx >= 5 ? 'text-slate-300' : ''">
+        <div v-for="(d, idx) in weekDaysShort" :key="d" :class="idx === 6 ? 'text-slate-300' : idx === 5 ? 'text-amber-600/80' : ''">
           {{ d }}
         </div>
       </div>
@@ -308,17 +319,25 @@ function getTypeFullLabel(type) {
           :key="idx"
           type="button"
           :disabled="!cell || cell.isBlocked"
-          :title="cell?.holiday ? `Feriado: ${cell.holiday.description}` : undefined"
+          :title="
+            cell?.holiday
+              ? `Feriado: ${cell.holiday.description} (seleccionable con reposición)`
+              : cell?.isSaturday
+                ? 'Sábado (seleccionable con reposición)'
+                : undefined
+          "
           @click="handleMobileDayTap(cell)"
           :class="[
             'h-13 p-1 flex flex-col items-center justify-between transition-colors relative',
             !cell
               ? 'bg-slate-50/60'
-              : cell.holiday
-                ? 'bg-purple-50/65 cursor-not-allowed'
-                : cell.isWeekend
-                  ? 'bg-slate-100/80 cursor-not-allowed'
-                  : 'active:bg-orange-50/60 cursor-pointer',
+              : cell.isSunday
+                ? 'bg-slate-100/80 cursor-not-allowed'
+                : cell.holiday
+                  ? 'bg-purple-50/65 active:bg-purple-100/70 cursor-pointer'
+                  : cell.isSaturday
+                    ? 'bg-amber-50/45 active:bg-amber-100/60 cursor-pointer'
+                    : 'active:bg-orange-50/60 cursor-pointer',
             cell && !cell.isBlocked && mobileSelectedDate === cell.dateStr
               ? 'bg-orange-50/80 ring-2 ring-inset ring-orange-500'
               : ''
@@ -328,13 +347,15 @@ function getTypeFullLabel(type) {
             <span
               :class="[
                 'w-6 h-6 flex items-center justify-center text-xs font-semibold rounded-full tabular-nums',
-                cell.holiday
-                  ? 'bg-purple-100 text-purple-600/80'
-                  : cell.isWeekend
-                    ? 'text-slate-300'
-                    : cell.isToday
-                      ? 'bg-orange-600 text-white shadow-xs'
-                      : 'text-slate-700'
+                cell.isSunday
+                  ? 'text-slate-300'
+                  : cell.holiday
+                    ? 'bg-purple-100 text-purple-700'
+                    : cell.isSaturday
+                      ? 'bg-amber-100/80 text-amber-800'
+                      : cell.isToday
+                        ? 'bg-orange-600 text-white shadow-xs'
+                        : 'text-slate-700'
               ]"
             >
               {{ cell.day }}
@@ -360,7 +381,7 @@ function getTypeFullLabel(type) {
               {{ mobileSelectedDate ? `Registros del ${mobileSelectedDate}` : `Todas las ausencias de ${monthNames[month - 1]}` }}
             </p>
             <p class="text-[11px] text-slate-400">
-              {{ mobileSelectedDate ? 'Toca de nuevo el día o usa el botón para agendar' : 'Toca un día hábil no feriado para filtrar' }}
+              {{ mobileSelectedDate ? 'Toca de nuevo el día o usa el botón para agendar' : 'Toca un día para filtrar (sábados y feriados exigen reposición)' }}
             </p>
           </div>
 
@@ -434,7 +455,7 @@ function getTypeFullLabel(type) {
     <!-- ================================================= -->
     <div class="hidden md:block">
       <div class="grid grid-cols-7 bg-slate-50/80 text-center text-[11px] font-bold uppercase tracking-wider text-slate-400 py-2.5 border-b border-slate-200/70">
-        <div v-for="(d, idx) in weekDays" :key="d" :class="idx >= 5 ? 'text-slate-300' : ''">
+        <div v-for="(d, idx) in weekDays" :key="d" :class="idx === 6 ? 'text-slate-300' : idx === 5 ? 'text-amber-600/80' : ''">
           {{ d }}
         </div>
       </div>
@@ -456,20 +477,24 @@ function getTypeFullLabel(type) {
               @click="handleDesktopDayClick(cell)"
               :title="
                 cell?.holiday
-                  ? `Feriado: ${cell.holiday.description} (no seleccionable)`
-                  : cell?.isWeekend
-                    ? 'Fin de semana no laborable'
-                    : undefined
+                  ? `Feriado: ${cell.holiday.description} (seleccionable con día de reposición)`
+                  : cell?.isSaturday
+                    ? 'Sábado (seleccionable con día de reposición)'
+                    : cell?.isSunday
+                      ? 'Domingo no laborable'
+                      : undefined
               "
               :class="[
                 'group p-2 flex flex-col justify-between transition-colors',
                 !cell
                   ? 'bg-slate-50/60'
-                  : cell.holiday
-                    ? 'bg-purple-50/45 cursor-not-allowed select-none'
-                    : cell.isWeekend
-                      ? 'bg-slate-100/75 cursor-not-allowed select-none'
-                      : 'hover:bg-orange-50/35 cursor-pointer'
+                  : cell.isSunday
+                    ? 'bg-slate-100/75 cursor-not-allowed select-none'
+                    : cell.holiday
+                      ? 'bg-purple-50/45 hover:bg-purple-100/50 cursor-pointer'
+                      : cell.isSaturday
+                        ? 'bg-amber-50/35 hover:bg-amber-100/40 cursor-pointer'
+                        : 'hover:bg-orange-50/35 cursor-pointer'
               ]"
             >
               <template v-if="cell">
@@ -477,13 +502,15 @@ function getTypeFullLabel(type) {
                   <span
                     :class="[
                       'w-6 h-6 flex items-center justify-center text-xs font-semibold rounded-full tabular-nums transition-colors',
-                      cell.holiday
-                        ? 'bg-purple-100 text-purple-600/80'
-                        : cell.isWeekend
-                          ? 'text-slate-300'
-                          : cell.isToday
-                            ? 'bg-orange-600 text-white shadow-xs shadow-orange-600/30'
-                            : 'text-slate-700 group-hover:bg-slate-100'
+                      cell.isSunday
+                        ? 'text-slate-300'
+                        : cell.holiday
+                          ? 'bg-purple-100 text-purple-700'
+                          : cell.isSaturday
+                            ? 'bg-amber-100/80 text-amber-800'
+                            : cell.isToday
+                              ? 'bg-orange-600 text-white shadow-xs shadow-orange-600/30'
+                              : 'text-slate-700 group-hover:bg-slate-100'
                     ]"
                   >
                     {{ cell.day }}
@@ -492,7 +519,7 @@ function getTypeFullLabel(type) {
                   <span
                     v-if="!cell.isBlocked"
                     class="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-orange-600 text-xs font-bold transition-opacity px-1"
-                    title="Agendar este día"
+                    :title="cell.holiday || cell.isSaturday ? 'Agendar con día de reposición' : 'Agendar este día'"
                   >
                     +
                   </span>
@@ -509,7 +536,7 @@ function getTypeFullLabel(type) {
             </div>
           </div>
 
-          <!-- Barras divididas por tramos hábiles (saltan sábados, domingos y feriados) -->
+          <!-- Barras divididas por tramos activos -->
           <div
             v-if="week.bars.length > 0"
             class="absolute inset-x-0 top-9 px-1 grid grid-cols-7 gap-y-1.5 pointer-events-none"

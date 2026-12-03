@@ -7,7 +7,7 @@ export function runMonthlyAccrual(period: string) {
     .get() as { monthly_accrual_days: number };
 
   const activeUsers = db
-    .prepare(`SELECT id, current_balance FROM users WHERE is_active = 1`)
+    .prepare(`SELECT id, current_balance FROM users WHERE is_active = 1 AND role != 'SUPERADMIN'`)
     .all() as { id: number; current_balance: number }[];
 
   const insertLedger = db.prepare(`

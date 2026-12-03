@@ -7,7 +7,9 @@ const props = defineProps({
 });
 
 const isAllowed = computed(
-  () => props.currentUser?.username?.trim().toLowerCase() === 'admin'
+  () =>
+    props.currentUser?.role === 'SUPERADMIN' ||
+    props.currentUser?.username?.trim().toLowerCase() === 'admin'
 );
 
 const activeTab = ref('data'); // 'data' | 'schema' | 'sql'
@@ -76,8 +78,8 @@ const sqlQuickSnippets = [
     sql: 'PRAGMA integrity_check;'
   },
   {
-    label: 'Usuarios y saldos',
-    sql: 'SELECT id, name, username, role, is_generalist, current_balance, is_active FROM users ORDER BY id ASC;'
+    label: 'Usuarios, áreas y saldos',
+    sql: 'SELECT u.id, u.name, u.username, u.role, a.name AS area, u.is_generalist, u.current_balance, u.is_active FROM users u LEFT JOIN areas a ON a.id = u.area_id ORDER BY u.id ASC;'
   },
   {
     label: 'Compactar BD (VACUUM)',
@@ -374,7 +376,7 @@ onMounted(() => {
 <template>
   <div v-if="!isAllowed" class="bg-white rounded-2xl border border-red-200 p-8 text-center">
     <p class="text-sm font-bold text-red-700">Acceso denegado</p>
-    <p class="text-xs text-slate-500 mt-1">Esta vista es exclusiva para el usuario "admin".</p>
+    <p class="text-xs text-slate-500 mt-1">Esta vista es exclusiva para el rol Superadmin.</p>
   </div>
 
   <div v-else class="space-y-5">
