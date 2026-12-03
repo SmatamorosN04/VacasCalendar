@@ -6,7 +6,8 @@ const props = defineProps({
   min: { type: String, default: '' },
   placeholder: { type: String, default: 'Seleccionar fecha' },
   align: { type: String, default: 'left' },
-  holidays: { type: Array, default: () => [] }
+  holidays: { type: Array, default: () => [] },
+  allowNonWorking: { type: Boolean, default: true }
 });
 
 const emit = defineEmits(['update:modelValue']);
@@ -47,9 +48,12 @@ function formatLocal(date) {
 
 const todayDate = new Date();
 const todayIso = formatLocal(todayDate);
-const isTodayBlocked = computed(
-  () => todayDate.getDay() === 0 || holidayMap.value.has(todayIso)
-);
+const isTodayBlocked = computed(() => {
+  const dow = todayDate.getDay();
+  if (dow === 0) return true;
+  if (!props.allowNonWorking && (dow === 6 || holidayMap.value.has(todayIso))) return true;
+  return false;
+});
 
 const initial = parseLocal(props.modelValue || props.min || todayIso);
 const viewYear = ref(initial.getFullYear());
@@ -84,16 +88,22 @@ const calendarDays = computed(() => {
   for (let day = 1; day <= daysInMonth; day++) {
     const dateObj = new Date(viewYear.value, viewMonth.value, day);
     const iso = formatLocal(dateObj);
-    const isSunday = dateObj.getDay() === 0;
+    const dow = dateObj.getDay();
+    const isSunday = dow === 0;
+    const isSaturday = dow === 6;
     const holidayDesc = holidayMap.value.get(iso) || null;
     const isBeforeMin = Boolean(props.min && iso < props.min);
+
+    const blockedByNonWorking =
+      !props.allowNonWorking && (isSaturday || Boolean(holidayDesc));
 
     cells.push({
       day,
       iso,
       isSunday,
+      isSaturday,
       holidayDesc,
-      disabled: isSunday || Boolean(holidayDesc) || isBeforeMin
+      disabled: isSunday || blockedByNonWorking || isBeforeMin
     });
   }
   return cells;
@@ -198,7 +208,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', handleClickOutsi
           :key="wd"
           :class="[
             'text-[11px] font-semibold py-1',
-            idx === 6 ? 'text-slate-300' : 'text-slate-400'
+            idx === 6 ? 'text-slate-300' : idx === 5 && !allowNonWorking ? 'text-slate-300' : 'text-slate-400'
           ]"
         >
           {{ wd }}
@@ -214,23 +224,29 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', handleClickOutsi
             :disabled="cell.disabled"
             :title="
               cell.holidayDesc
-                ? `Feriado: ${cell.holidayDesc}`
-                : cell.isSunday
-                  ? 'Domingo no seleccionable'
-                  : undefined
+                ? `Feriado: ${cell.holidayDesc}${allowNonWorking ? ' (requiere día de reposición)' : ''}`
+                : cell.isSaturday
+                  ? (allowNonWorking ? 'Sábado (requiere día de reposición)' : 'Sábado no seleccionable como reposición')
+                  : cell.isSunday
+                    ? 'Domingo no seleccionable'
+                    : undefined
             "
             @click="selectDate(cell)"
             :class="[
               'h-8 rounded-lg text-xs font-medium tabular-nums transition-all flex items-center justify-center',
-              cell.holidayDesc
-                ? 'bg-purple-100/80 text-purple-400 cursor-not-allowed'
-                : cell.disabled
-                  ? 'text-slate-300 cursor-not-allowed bg-slate-50/60'
-                  : cell.iso === modelValue
-                    ? 'bg-orange-600 text-white font-bold shadow-xs cursor-pointer'
-                    : cell.iso === todayIso
-                      ? 'bg-orange-50 text-orange-700 font-bold ring-1 ring-orange-300 hover:bg-orange-100 cursor-pointer'
-                      : 'text-slate-700 hover:bg-slate-100 cursor-pointer'
+              cell.disabled
+                ? cell.holidayDesc
+                  ? 'bg-purple-100/80 text-purple-400 cursor-not-allowed'
+                  : 'text-slate-300 cursor-not-allowed bg-slate-50/60'
+                : cell.iso === modelValue
+                  ? 'bg-orange-600 text-white font-bold shadow-xs cursor-pointer'
+                  : cell.holidayDesc
+                    ? 'bg-purple-100 text-purple-800 font-semibold hover:bg-purple-200 cursor-pointer'
+                    : cell.isSaturday
+                      ? 'bg-amber-50 text-amber-800 font-semibold hover:bg-amber-100 cursor-pointer'
+                      : cell.iso === todayIso
+                        ? 'bg-orange-50 text-orange-700 font-bold ring-1 ring-orange-300 hover:bg-orange-100 cursor-pointer'
+                        : 'text-slate-700 hover:bg-slate-100 cursor-pointer'
             ]"
           >
             {{ cell.day }}

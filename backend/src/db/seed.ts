@@ -9,13 +9,29 @@ export function runSeed() {
     VALUES (1, 2.5, 'BUSINESS_DAYS', 0)
   `).run();
 
-  const existingAdmin = db.prepare(`SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1`).get();
-  if (!existingAdmin) {
+  // Asegurar área principal inicial
+  db.prepare(`
+    INSERT OR IGNORE INTO areas (id, name, code, description, is_active)
+    VALUES (1, 'Tecnología de la Información', 'TI', 'Área principal inicial del sistema', 1)
+  `).run();
+
+  const defaultArea = db.prepare(`SELECT id FROM areas ORDER BY id ASC LIMIT 1`).get() as { id: number };
+  const defaultAreaId = defaultArea?.id || 1;
+
+  const adminUsername = env.ADMIN_USERNAME.trim().toLowerCase();
+  const existingSuperAdmin = db
+    .prepare(`SELECT id FROM users WHERE role = 'SUPERADMIN' OR LOWER(username) = ? LIMIT 1`)
+    .get(adminUsername);
+
+  if (!existingSuperAdmin) {
     const hash = bcrypt.hashSync(env.ADMIN_PASSWORD, 10);
     db.prepare(`
-      INSERT INTO users (name, username, password_hash, role, is_generalist, color, color_confirmed, is_active, current_balance)
-      VALUES (?, ?, ?, 'ADMIN', 0, '#1e293b', 0, 1, 0)
-    `).run('Administrador', env.ADMIN_USERNAME.toLowerCase(), hash);
+      INSERT INTO users (
+        name, username, password_hash, role, area_id,
+        is_generalist, color, color_confirmed, is_active, current_balance
+      )
+      VALUES (?, ?, ?, 'SUPERADMIN', ?, 0, '#1e293b', 0, 1, 0)
+    `).run('Superadministrador', adminUsername, hash, defaultAreaId);
   }
 
   const currentYear = new Date().getFullYear();

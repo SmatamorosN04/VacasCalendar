@@ -15,6 +15,7 @@ import { vacationRoutes } from './modules/vacations/routes.js';
 import { ledgerRoutes } from './modules/ledger/routes.js';
 import { settingsRoutes } from './modules/settings/routes.js';
 import { userRoutes } from './modules/users/routes.js';
+import { areaRoutes } from './modules/areas/routes.js';
 import superadminRoutes from './routes/superadmin.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ async function bootstrap() {
   await app.register(ledgerRoutes, { prefix: '/api/ledger' });
   await app.register(settingsRoutes, { prefix: '/api/settings' });
   await app.register(userRoutes, { prefix: '/api/users' });
+  await app.register(areaRoutes, { prefix: '/api/areas' });
   await app.register(superadminRoutes, { prefix: '/api/superadmin' });
 
   if (fs.existsSync(publicDir)) {

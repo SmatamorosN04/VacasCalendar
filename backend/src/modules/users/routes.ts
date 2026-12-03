@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { db, runImmediateTransaction } from '../../db/connection.js';
+import type { UserRole } from '../../plugins/auth.js';
 
 const USER_COLOR_PALETTE = [
   '#2563eb',
@@ -32,22 +33,57 @@ function hasUserChangedUsername(userId: number): boolean {
 }
 
 export async function userRoutes(fastify: FastifyInstance) {
-  fastify.get('/', { preHandler: [fastify.authenticate] }, async (request) => {
-    if (request.user.role === 'ADMIN') {
+  fastify.get<{ Querystring: { area_id?: string } }>(
+    '/',
+    { preHandler: [fastify.authenticate] },
+    async (request) => {
+      if (request.user.role === 'SUPERADMIN') {
+        const requestedArea = Number(request.query.area_id);
+        const hasAreaFilter = Number.isInteger(requestedArea) && requestedArea > 0;
+        return db
+          .prepare(`
+            SELECT u.id, u.name, u.username, u.role, u.area_id,
+                   a.name AS area_name, a.code AS area_code,
+                   u.is_generalist, u.color, u.color_confirmed, u.is_active, u.current_balance, u.created_at
+            FROM users u
+            LEFT JOIN areas a ON a.id = u.area_id
+            ${hasAreaFilter ? 'WHERE u.area_id = ?' : ''}
+            ORDER BY u.name ASC
+          `)
+          .all(...(hasAreaFilter ? [requestedArea] : []));
+      }
+
+      if (!request.user.area_id) {
+        return [];
+      }
+
+      if (request.user.role === 'ADMIN') {
+        return db
+          .prepare(`
+            SELECT u.id, u.name, u.username, u.role, u.area_id,
+                   a.name AS area_name, a.code AS area_code,
+                   u.is_generalist, u.color, u.color_confirmed, u.is_active, u.current_balance, u.created_at
+            FROM users u
+            LEFT JOIN areas a ON a.id = u.area_id
+            WHERE u.area_id = ?
+            ORDER BY u.name ASC
+          `)
+          .all(request.user.area_id);
+      }
+
       return db
         .prepare(`
-          SELECT id, name, username, role, is_generalist, color, color_confirmed, is_active, current_balance, created_at
-          FROM users ORDER BY name ASC
+          SELECT u.id, u.name, u.username, u.role, u.area_id,
+                 a.name AS area_name, a.code AS area_code,
+                 u.is_generalist, u.color, u.is_active
+          FROM users u
+          LEFT JOIN areas a ON a.id = u.area_id
+          WHERE u.is_active = 1 AND u.area_id = ?
+          ORDER BY u.name ASC
         `)
-        .all();
+        .all(request.user.area_id);
     }
-    return db
-      .prepare(`
-        SELECT id, name, username, role, is_generalist, color, is_active
-        FROM users WHERE is_active = 1 ORDER BY name ASC
-      `)
-      .all();
-  });
+  );
 
   fastify.patch<{
     Body: {
@@ -81,7 +117,7 @@ export async function userRoutes(fastify: FastifyInstance) {
       const user = db
         .prepare(`SELECT id, username, role, password_hash, current_balance FROM users WHERE id = ?`)
         .get(userId) as
-        | { id: number; username: string; role: 'ADMIN' | 'EMPLOYEE'; password_hash: string; current_balance: number }
+        | { id: number; username: string; role: UserRole; password_hash: string; current_balance: number }
         | undefined;
 
       if (!user) {
@@ -172,8 +208,12 @@ export async function userRoutes(fastify: FastifyInstance) {
 
       const updatedUser = db
         .prepare(`
-          SELECT id, name, username, role, is_generalist, color, color_confirmed, is_active, current_balance
-          FROM users WHERE id = ?
+          SELECT u.id, u.name, u.username, u.role, u.area_id,
+                 a.name AS area_name, a.code AS area_code,
+                 u.is_generalist, u.color, u.color_confirmed, u.is_active, u.current_balance
+          FROM users u
+          LEFT JOIN areas a ON a.id = u.area_id
+          WHERE u.id = ?
         `)
         .get(userId) as Record<string, any>;
 
@@ -244,7 +284,8 @@ export async function userRoutes(fastify: FastifyInstance) {
       name: string;
       username: string;
       password: string;
-      role: 'ADMIN' | 'EMPLOYEE';
+      role: UserRole;
+      area_id?: number | null;
       is_generalist?: boolean;
       color?: string;
       initial_balance?: number;
@@ -261,7 +302,8 @@ export async function userRoutes(fastify: FastifyInstance) {
             name: { type: 'string', minLength: 2 },
             username: { type: 'string', minLength: 2, pattern: '^[a-zA-Z0-9._-]+$' },
             password: { type: 'string', minLength: 4 },
-            role: { type: 'string', enum: ['ADMIN', 'EMPLOYEE'] },
+            role: { type: 'string', enum: ['SUPERADMIN', 'ADMIN', 'EMPLOYEE'] },
+            area_id: { type: ['number', 'null'] },
             is_generalist: { type: 'boolean', default: false },
             color: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
             initial_balance: { type: 'number', default: 0 }
@@ -271,6 +313,31 @@ export async function userRoutes(fastify: FastifyInstance) {
     },
     async (request, reply) => {
       const { name, username, password, role, is_generalist = false, initial_balance = 0 } = request.body;
+
+      // Un ADMIN de área no puede crear SUPERADMIN ni asignar otra área distinta a la suya
+      if (request.user.role === 'ADMIN' && role === 'SUPERADMIN') {
+        return reply.status(403).send({ message: 'Solo un Superadministrador puede crear cuentas SUPERADMIN.' });
+      }
+
+      let targetAreaId: number | null = null;
+      if (request.user.role === 'SUPERADMIN') {
+        targetAreaId = request.body.area_id ?? request.user.area_id ?? null;
+      } else {
+        if (!request.user.area_id) {
+          return reply.status(403).send({ message: 'Tu usuario administrador no tiene un área asignada.' });
+        }
+        targetAreaId = request.user.area_id;
+      }
+
+      if (targetAreaId !== null) {
+        const areaExists = db.prepare(`SELECT id FROM areas WHERE id = ?`).get(targetAreaId);
+        if (!areaExists) {
+          return reply.status(400).send({ message: 'El área seleccionada no existe.' });
+        }
+      } else if (role !== 'SUPERADMIN') {
+        return reply.status(400).send({ message: 'Debes asignar un área al colaborador.' });
+      }
+
       const normalizedUsername = username.toLowerCase().trim();
       const hash = bcrypt.hashSync(password, 10);
 
@@ -281,10 +348,19 @@ export async function userRoutes(fastify: FastifyInstance) {
         const id = runImmediateTransaction(() => {
           const res = db
             .prepare(`
-              INSERT INTO users (name, username, password_hash, role, is_generalist, color, color_confirmed, is_active, current_balance)
-              VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)
+              INSERT INTO users (name, username, password_hash, role, area_id, is_generalist, color, color_confirmed, is_active, current_balance)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?)
             `)
-            .run(name.trim(), normalizedUsername, hash, role, is_generalist ? 1 : 0, assignedColor, initial_balance);
+            .run(
+              name.trim(),
+              normalizedUsername,
+              hash,
+              role,
+              targetAreaId,
+              is_generalist ? 1 : 0,
+              assignedColor,
+              initial_balance
+            );
 
           const userId = Number(res.lastInsertRowid);
 
@@ -298,17 +374,18 @@ export async function userRoutes(fastify: FastifyInstance) {
           return userId;
         });
 
-        return reply.status(201).send({
-          id,
-          name: name.trim(),
-          username: normalizedUsername,
-          role,
-          is_generalist: is_generalist ? 1 : 0,
-          color: assignedColor,
-          color_confirmed: 0,
-          is_active: 1,
-          current_balance: initial_balance
-        });
+        const created = db
+          .prepare(`
+            SELECT u.id, u.name, u.username, u.role, u.area_id,
+                   a.name AS area_name, a.code AS area_code,
+                   u.is_generalist, u.color, u.color_confirmed, u.is_active, u.current_balance
+            FROM users u
+            LEFT JOIN areas a ON a.id = u.area_id
+            WHERE u.id = ?
+          `)
+          .get(id);
+
+        return reply.status(201).send(created);
       } catch (err: any) {
         if (String(err.message).includes('UNIQUE constraint failed')) {
           return reply.status(409).send({ message: 'Ese nombre de usuario ya está en uso.' });
@@ -320,13 +397,40 @@ export async function userRoutes(fastify: FastifyInstance) {
 
   fastify.patch<{
     Params: { id: string };
-    Body: { is_active?: boolean; is_generalist?: boolean; color?: string; password?: string; role?: 'ADMIN' | 'EMPLOYEE' };
+    Body: {
+      is_active?: boolean;
+      is_generalist?: boolean;
+      color?: string;
+      password?: string;
+      role?: UserRole;
+      area_id?: number | null;
+    };
   }>(
     '/:id',
     { preHandler: [fastify.requireAdmin] },
-    async (request) => {
+    async (request, reply) => {
       const id = Number(request.params.id);
-      const { is_active, is_generalist, color, password, role } = request.body;
+      const { is_active, is_generalist, color, password, role, area_id } = request.body;
+
+      const target = db
+        .prepare(`SELECT id, role, area_id FROM users WHERE id = ?`)
+        .get(id) as { id: number; role: UserRole; area_id: number | null } | undefined;
+
+      if (!target) {
+        return reply.status(404).send({ message: 'Usuario no encontrado.' });
+      }
+
+      if (request.user.role === 'ADMIN') {
+        if (target.area_id !== request.user.area_id || target.role === 'SUPERADMIN') {
+          return reply.status(403).send({ message: 'No tienes permiso para modificar usuarios de otra área.' });
+        }
+        if (role === 'SUPERADMIN') {
+          return reply.status(403).send({ message: 'Solo un Superadministrador puede asignar el rol SUPERADMIN.' });
+        }
+        if (area_id !== undefined && area_id !== request.user.area_id) {
+          return reply.status(403).send({ message: 'No puedes trasladar colaboradores a otra área.' });
+        }
+      }
 
       if (typeof is_active === 'boolean') {
         db.prepare(`UPDATE users SET is_active = ? WHERE id = ?`).run(is_active ? 1 : 0, id);
@@ -337,8 +441,22 @@ export async function userRoutes(fastify: FastifyInstance) {
       if (color && /^#[0-9a-fA-F]{6}$/.test(color)) {
         db.prepare(`UPDATE users SET color = ? WHERE id = ?`).run(color, id);
       }
-      if (role) {
+      if (role && ['SUPERADMIN', 'ADMIN', 'EMPLOYEE'].includes(role)) {
         db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(role, id);
+      }
+      if (area_id !== undefined && request.user.role === 'SUPERADMIN') {
+        if (area_id !== null) {
+          const areaExists = db.prepare(`SELECT id FROM areas WHERE id = ?`).get(area_id);
+          if (!areaExists) {
+            return reply.status(400).send({ message: 'El área seleccionada no existe.' });
+          }
+        }
+        db.prepare(`UPDATE users SET area_id = ? WHERE id = ?`).run(area_id, id);
+        // Sincronizar también el área de sus solicitudes futuras programadas
+        db.prepare(`UPDATE vacation_requests SET area_id = ? WHERE user_id = ? AND status = 'SCHEDULED'`).run(
+          area_id,
+          id
+        );
       }
       if (password && password.length >= 4) {
         const hash = bcrypt.hashSync(password, 10);
@@ -370,11 +488,20 @@ export async function userRoutes(fastify: FastifyInstance) {
       try {
         const current_balance = runImmediateTransaction(() => {
           const user = db
-            .prepare(`SELECT current_balance FROM users WHERE id = ?`)
-            .get(userId) as { current_balance: number } | undefined;
+            .prepare(`SELECT current_balance, area_id, role FROM users WHERE id = ?`)
+            .get(userId) as { current_balance: number; area_id: number | null; role: UserRole } | undefined;
 
           if (!user) {
             throw Object.assign(new Error('Usuario no encontrado.'), { statusCode: 404 });
+          }
+
+          if (
+            request.user.role === 'ADMIN' &&
+            (user.area_id !== request.user.area_id || user.role === 'SUPERADMIN')
+          ) {
+            throw Object.assign(new Error('No puedes ajustar el saldo de colaboradores de otra área.'), {
+              statusCode: 403
+            });
           }
 
           const newBalance = Number((user.current_balance + days_delta).toFixed(2));

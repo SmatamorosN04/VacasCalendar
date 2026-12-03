@@ -6,11 +6,17 @@ import TeamHeatmapMatrix from '../components/TeamHeatmapMatrix.vue';
 
 const props = defineProps({ currentUser: Object });
 
-const activeSection = ref('analytics'); // 'analytics' | 'users' | 'requests' | 'rules' | 'holidays'
+const isSuperAdmin = computed(() => props.currentUser?.role === 'SUPERADMIN');
+
+const activeSection = ref('analytics'); // 'analytics' | 'users' | 'requests' | 'areas' | 'rules' | 'holidays'
 const users = ref([]);
+const areas = ref([]);
 const holidays = ref([]);
 const allRequests = ref([]);
 const settings = ref({ monthly_accrual_days: 2.5, count_mode: 'BUSINESS_DAYS', allow_negative_balance: false });
+
+// Filtro global de área ('' = todas para SUPERADMIN; para ADMIN usa su propio area_id)
+const selectedAreaFilter = ref('');
 
 const chartYear = ref(new Date().getFullYear());
 const currentYear = new Date().getFullYear();
@@ -21,10 +27,17 @@ const newUser = ref({
   username: '',
   password: '',
   role: 'EMPLOYEE',
+  area_id: '',
   is_generalist: false,
   color: '#ea580c',
   initial_balance: 0
 });
+
+const newArea = ref({
+  name: '',
+  code: ''
+});
+
 const newHoliday = ref({ date: '', description: '' });
 const importYear = ref(new Date().getFullYear());
 const manualPeriod = ref(new Date().toISOString().slice(0, 7));
@@ -46,8 +59,32 @@ const leaveTypeMeta = {
 
 const monthShortLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
+const effectiveAreaId = computed(() => {
+  if (!isSuperAdmin.value) return props.currentUser?.area_id ?? null;
+  return selectedAreaFilter.value === '' ? null : Number(selectedAreaFilter.value);
+});
+
+const effectiveAreaLabel = computed(() => {
+  if (!isSuperAdmin.value) {
+    return props.currentUser?.area_name || 'Mi Área';
+  }
+  if (effectiveAreaId.value === null) return 'Todas las áreas';
+  const found = areas.value.find((a) => a.id === effectiveAreaId.value);
+  return found ? found.name : 'Área';
+});
+
+const filteredUsers = computed(() => {
+  if (effectiveAreaId.value === null) return users.value;
+  return users.value.filter((u) => u.area_id === effectiveAreaId.value);
+});
+
+const filteredRequests = computed(() => {
+  if (effectiveAreaId.value === null) return allRequests.value;
+  return allRequests.value.filter((r) => r.area_id === effectiveAreaId.value);
+});
+
 const activeGeneralistsCount = computed(() =>
-  users.value.filter((u) => u.is_active && u.is_generalist).length
+  filteredUsers.value.filter((u) => u.is_active && u.is_generalist).length
 );
 
 // ==========================================
@@ -55,8 +92,8 @@ const activeGeneralistsCount = computed(() =>
 // ==========================================
 
 const activeUsersSortedByBalance = computed(() => {
-  return users.value
-    .filter((u) => u.is_active)
+  return filteredUsers.value
+    .filter((u) => u.is_active && u.role !== 'SUPERADMIN')
     .map((u) => ({
       ...u,
       balanceNum: Number(u.current_balance || 0)
@@ -85,7 +122,7 @@ const avgAccumulatedDays = computed(() => {
 
 const availableChartYears = computed(() => {
   const set = new Set([currentYear - 1, currentYear, currentYear + 1]);
-  for (const r of allRequests.value) {
+  for (const r of filteredRequests.value) {
     if (r.start_date) set.add(Number(r.start_date.slice(0, 4)));
     if (r.end_date) set.add(Number(r.end_date.slice(0, 4)));
   }
@@ -122,7 +159,7 @@ const monthlyChartStats = computed(() => {
       (chartYear.value === currentYear && idx > currentMonthIndex)
   }));
 
-  for (const req of allRequests.value) {
+  for (const req of filteredRequests.value) {
     if (!req.start_date || !req.end_date) continue;
     const start = parseLocal(req.start_date);
     const end = parseLocal(req.end_date);
@@ -172,7 +209,7 @@ const maxMonthlyTotal = computed(() =>
   Math.max(...monthlyChartStats.value.map((m) => m.totalDays), 1)
 );
 
-// Gráfico 2: Cantidad de vacaciones programadas / tomadas por mes (número de solicitudes y personas)
+// Gráfico 2: Cantidad de vacaciones programadas / tomadas por mes
 const monthlyScheduledVacationsCount = computed(() => {
   const today = todayIso.value;
   const buckets = Array.from({ length: 12 }, (_, idx) => ({
@@ -184,7 +221,7 @@ const monthlyScheduledVacationsCount = computed(() => {
     collaborators: []
   }));
 
-  for (const req of allRequests.value) {
+  for (const req of filteredRequests.value) {
     if (req.leave_type !== 'VACATION' || !req.start_date || !req.end_date) continue;
 
     const start = parseLocal(req.start_date);
@@ -260,11 +297,12 @@ const yearlyTypeTotals = computed(() => {
     total,
     vacationPct: total ? Math.round((vacation / total) * 100) : 0,
     dayOffPct: total ? Math.round((dayOff / total) * 100) : 0,
-    compensatoryPct: total ? Math.max(0, 100 - Math.round((vacation / total) * 100) - Math.round((dayOff / total) * 100)) : 0
+    compensatoryPct: total
+      ? Math.max(0, 100 - Math.round((vacation / total) * 100) - Math.round((dayOff / total) * 100))
+      : 0
   };
 });
 
-// Segmentos SVG del gráfico de anillo (radio = 40, circunferencia = 2 * PI * 40 ≈ 251.33)
 const donutSegments = computed(() => {
   const circumference = 2 * Math.PI * 40;
   const { vacation, dayOff, compensatory, total } = yearlyTypeTotals.value;
@@ -290,15 +328,14 @@ const donutSegments = computed(() => {
   });
 });
 
-// Comparativa Generalistas vs Estándar
 const generalistCoverageStats = computed(() => {
-  const genIds = new Set(users.value.filter((u) => u.is_generalist).map((u) => u.id));
+  const genIds = new Set(filteredUsers.value.filter((u) => u.is_generalist).map((u) => u.id));
   let genRequests = 0;
   let stdRequests = 0;
   let genVacationDays = 0;
   let stdVacationDays = 0;
 
-  for (const r of allRequests.value) {
+  for (const r of filteredRequests.value) {
     if (!r.start_date?.startsWith(String(chartYear.value))) continue;
     const isGen = genIds.has(r.user_id);
     const days = r.leave_type === 'VACATION' ? Number(r.charged_days || 0) : 1;
@@ -319,31 +356,53 @@ const generalistCoverageStats = computed(() => {
   };
 });
 
+function countUsersInArea(areaId) {
+  return users.value.filter((u) => u.area_id === areaId && u.is_active).length;
+}
+
 async function loadAll() {
-  const [u, h, s, reqs] = await Promise.all([
+  const [u, h, s, reqs, ar] = await Promise.all([
     api('/users'),
     api('/settings/holidays'),
     api('/settings'),
-    api('/vacations/all')
+    api('/vacations/all'),
+    api('/areas')
   ]);
   users.value = u;
   holidays.value = h;
   allRequests.value = reqs;
+  areas.value = ar;
   settings.value = {
     monthly_accrual_days: s.monthly_accrual_days,
     count_mode: s.count_mode,
     allow_negative_balance: Boolean(s.allow_negative_balance)
   };
+
+  if (!newUser.value.area_id) {
+    if (!isSuperAdmin.value && props.currentUser?.area_id) {
+      newUser.value.area_id = props.currentUser.area_id;
+    } else if (ar.length > 0) {
+      newUser.value.area_id = ar[0].id;
+    }
+  }
 }
 
 async function createUser() {
   try {
-    await api('/users', { method: 'POST', body: newUser.value });
+    const payload = {
+      ...newUser.value,
+      area_id:
+        newUser.value.role === 'SUPERADMIN' && !newUser.value.area_id
+          ? null
+          : Number(newUser.value.area_id || props.currentUser?.area_id)
+    };
+    await api('/users', { method: 'POST', body: payload });
     newUser.value = {
       name: '',
       username: '',
       password: '',
       role: 'EMPLOYEE',
+      area_id: isSuperAdmin.value ? (areas.value[0]?.id || '') : (props.currentUser?.area_id || ''),
       is_generalist: false,
       color: '#059669',
       initial_balance: 0
@@ -362,12 +421,40 @@ async function updateUserColor(user, newColor) {
   await loadAll();
 }
 
+async function updateUserArea(user, areaIdVal) {
+  try {
+    await api(`/users/${user.id}`, {
+      method: 'PATCH',
+      body: { area_id: areaIdVal === '' ? null : Number(areaIdVal) }
+    });
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function updateUserRole(user, newRole) {
+  try {
+    await api(`/users/${user.id}`, {
+      method: 'PATCH',
+      body: { role: newRole }
+    });
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
 async function toggleGeneralist(user) {
-  await api(`/users/${user.id}`, {
-    method: 'PATCH',
-    body: { is_generalist: !user.is_generalist }
-  });
-  await loadAll();
+  try {
+    await api(`/users/${user.id}`, {
+      method: 'PATCH',
+      body: { is_generalist: !user.is_generalist }
+    });
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 function openAdjustModal(user) {
@@ -401,11 +488,43 @@ async function submitAdjustBalance() {
 }
 
 async function toggleUserActive(user) {
-  await api(`/users/${user.id}`, {
-    method: 'PATCH',
-    body: { is_active: !user.is_active }
-  });
-  await loadAll();
+  try {
+    await api(`/users/${user.id}`, {
+      method: 'PATCH',
+      body: { is_active: !user.is_active }
+    });
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function createArea() {
+  try {
+    await api('/areas', {
+      method: 'POST',
+      body: {
+        name: newArea.value.name.trim(),
+        code: newArea.value.code.trim().toUpperCase()
+      }
+    });
+    newArea.value = { name: '', code: '' };
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function toggleAreaActive(area) {
+  try {
+    await api(`/areas/${area.id}`, {
+      method: 'PATCH',
+      body: { is_active: !area.is_active }
+    });
+    await loadAll();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 async function deleteAnyRequest(req) {
@@ -467,13 +586,14 @@ onMounted(loadAll);
 
 <template>
   <div class="space-y-5 sm:space-y-6">
-    <!-- Barra de Sub-navegación Admin -->
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-      <div class="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0">
+    <!-- Barra de Sub-navegación Admin (sin desplazamiento horizontal) -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3 space-y-2.5">
+      <!-- Fila 1: Pestañas con wrap automático -->
+      <div class="flex flex-wrap items-center gap-1.5">
         <button
           @click="activeSection = 'analytics'"
           :class="[
-            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
             activeSection === 'analytics'
               ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -485,7 +605,7 @@ onMounted(loadAll);
         <button
           @click="activeSection = 'users'"
           :class="[
-            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
             activeSection === 'users'
               ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -493,29 +613,45 @@ onMounted(loadAll);
         >
           Colaboradores
           <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-white border border-slate-200/80 text-slate-600 tabular-nums">
-            {{ users.length }}
+            {{ filteredUsers.length }}
           </span>
         </button>
 
         <button
           @click="activeSection = 'requests'"
           :class="[
-            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
             activeSection === 'requests'
               ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
           ]"
         >
-          Ausencias Globales
+          Ausencias
           <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-white border border-slate-200/80 text-slate-600 tabular-nums">
-            {{ allRequests.length }}
+            {{ filteredRequests.length }}
+          </span>
+        </button>
+
+        <button
+          v-if="isSuperAdmin"
+          @click="activeSection = 'areas'"
+          :class="[
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
+            activeSection === 'areas'
+              ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          ]"
+        >
+          Áreas
+          <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-white border border-slate-200/80 text-slate-600 tabular-nums">
+            {{ areas.length }}
           </span>
         </button>
 
         <button
           @click="activeSection = 'rules'"
           :class="[
-            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
             activeSection === 'rules'
               ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -527,7 +663,7 @@ onMounted(loadAll);
         <button
           @click="activeSection = 'holidays'"
           :class="[
-            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+            'inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer',
             activeSection === 'holidays'
               ? 'bg-orange-50 text-orange-700 ring-1 ring-orange-200/70'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -540,8 +676,30 @@ onMounted(loadAll);
         </button>
       </div>
 
-      <div class="px-3 py-1.5 rounded-xl bg-teal-50/80 border border-teal-200/70 text-[11px] font-semibold text-teal-800 self-start lg:self-auto">
-        Generalistas activos: <span class="tabular-nums font-bold">{{ activeGeneralistsCount }}</span> (mín. 1 en turno)
+      <!-- Fila 2: Contexto de Área y Generalistas activos -->
+      <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div v-if="isSuperAdmin" class="flex items-center gap-2">
+          <span class="text-[11px] font-semibold text-slate-400">Filtrar por área:</span>
+          <select
+            v-model="selectedAreaFilter"
+            class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/90 text-xs font-bold text-slate-800 outline-none focus:border-orange-500 cursor-pointer"
+          >
+            <option value="">Todas las áreas</option>
+            <option v-for="a in areas" :key="a.id" :value="a.id">
+              {{ a.name }} ({{ a.code }})
+            </option>
+          </select>
+        </div>
+        <div
+          v-else
+          class="px-2.5 py-1 rounded-xl bg-slate-100 border border-slate-200/80 text-[11px] font-bold text-slate-700"
+        >
+          Área: {{ effectiveAreaLabel }}
+        </div>
+
+        <div class="px-3 py-1 rounded-xl bg-teal-50/80 border border-teal-200/70 text-[11px] font-semibold text-teal-800">
+          Generalistas activos: <span class="tabular-nums font-bold">{{ activeGeneralistsCount }}</span>
+        </div>
       </div>
     </div>
 
@@ -552,7 +710,7 @@ onMounted(loadAll);
       <!-- KPIs Superiores -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5">
-          <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Pasivo Acumulado Total</p>
+          <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Pasivo Acumulado ({{ effectiveAreaLabel }})</p>
           <div class="flex items-baseline gap-1.5 mt-1.5">
             <span class="text-2xl font-bold text-slate-900 tabular-nums">{{ totalAccumulatedDays }}</span>
             <span class="text-xs font-semibold text-slate-400">días en equipo</span>
@@ -597,7 +755,7 @@ onMounted(loadAll);
         </div>
       </div>
 
-      <!-- Fila de Gráficos Mensuales (Días vs Cantidad de Solicitudes Programadas) -->
+      <!-- Fila de Gráficos Mensuales -->
       <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
         <!-- Gráfico 1: Días de Ausencia por Mes -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-6 space-y-5">
@@ -698,7 +856,7 @@ onMounted(loadAll);
           </div>
         </div>
 
-        <!-- Gráfico 2: Cantidad de Vacaciones Programadas por Mes (Solicitudes) -->
+        <!-- Gráfico 2: Cantidad de Vacaciones Programadas por Mes -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-6 space-y-5">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
@@ -788,9 +946,8 @@ onMounted(loadAll);
         </div>
       </div>
 
-      <!-- Fila Inferior: Ranking de Vacaciones Acumuladas + Dona de Distribución -->
+      <!-- Fila Inferior: Ranking + Dona -->
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <!-- Gráfico 3: Ranking de Vacaciones Acumuladas por Colaborador -->
         <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-6 space-y-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-3.5">
             <div>
@@ -807,7 +964,7 @@ onMounted(loadAll);
           </div>
 
           <div v-if="activeUsersSortedByBalance.length === 0" class="py-8 text-center text-xs text-slate-400">
-            No hay colaboradores activos registrados.
+            No hay colaboradores activos registrados en esta vista.
           </div>
 
           <div v-else class="space-y-3.5">
@@ -826,6 +983,12 @@ onMounted(loadAll);
                     :style="{ backgroundColor: u.color || '#ea580c' }"
                   ></span>
                   <span class="font-semibold text-slate-800 truncate">{{ u.name }}</span>
+                  <span
+                    v-if="isSuperAdmin && u.area_code"
+                    class="text-[10px] bg-slate-100 text-slate-600 border border-slate-200/80 px-1.5 py-0.2 rounded font-bold shrink-0"
+                  >
+                    {{ u.area_code }}
+                  </span>
                   <span
                     v-if="u.is_generalist"
                     class="text-[10px] bg-teal-50 text-teal-700 border border-teal-200/70 px-1.5 py-0.2 rounded-full font-semibold shrink-0"
@@ -847,7 +1010,6 @@ onMounted(loadAll);
                 </div>
               </div>
 
-              <!-- Barra horizontal -->
               <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
                 <div
                   class="h-full rounded-full transition-all duration-500"
@@ -861,7 +1023,6 @@ onMounted(loadAll);
           </div>
         </div>
 
-        <!-- Gráfico 4: Proporción por Tipo de Ausencia (Anillo SVG) -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-6 flex flex-col justify-between space-y-5">
           <div class="border-b border-slate-100 pb-3.5">
             <h3 class="font-bold text-slate-900 text-sm sm:text-base tracking-tight">
@@ -943,7 +1104,7 @@ onMounted(loadAll);
       </div>
 
       <!-- Mapa de Calor Anual por Colaborador -->
-      <TeamHeatmapMatrix :users="users" :requests="allRequests" />
+      <TeamHeatmapMatrix :users="filteredUsers" :requests="filteredRequests" />
     </div>
 
     <!-- ===================================== -->
@@ -955,14 +1116,14 @@ onMounted(loadAll);
           Gestión de Colaboradores y Generalistas
         </h2>
         <p class="text-xs text-slate-400 mt-0.5">
-          Configura accesos, colores en calendario, saldos y cobertura de generalistas
+          Configura accesos, área asignada, colores en calendario, saldos y cobertura de generalistas
         </p>
       </div>
 
       <!-- Formulario Nuevo Colaborador -->
       <form @submit.prevent="createUser" class="p-4 sm:p-6 bg-slate-50/60 border-b border-slate-100 space-y-3.5">
         <p class="text-xs font-bold text-slate-700">Registrar nuevo colaborador</p>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
           <div class="sm:col-span-2">
             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Nombre completo</label>
             <input
@@ -995,7 +1156,7 @@ onMounted(loadAll);
           </div>
 
           <div>
-            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Saldo inicial (días)</label>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Saldo inicial</label>
             <input
               v-model.number="newUser.initial_balance"
               type="number"
@@ -1005,13 +1166,29 @@ onMounted(loadAll);
           </div>
 
           <div>
+            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Área</label>
+            <select
+              v-model="newUser.area_id"
+              :disabled="!isSuperAdmin"
+              :required="newUser.role !== 'SUPERADMIN'"
+              class="w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-200/90 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 rounded-xl text-xs text-slate-800 outline-none disabled:bg-slate-100 disabled:text-slate-500"
+            >
+              <option v-if="newUser.role === 'SUPERADMIN'" value="">Global (Sin área fija)</option>
+              <option v-for="a in areas.filter((x) => x.is_active)" :key="a.id" :value="a.id">
+                {{ a.name }} ({{ a.code }})
+              </option>
+            </select>
+          </div>
+
+          <div>
             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Rol</label>
             <select
               v-model="newUser.role"
               class="w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-200/90 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 rounded-xl text-xs text-slate-800 outline-none"
             >
               <option value="EMPLOYEE">Colaborador</option>
-              <option value="ADMIN">Administrador</option>
+              <option value="ADMIN">Admin de Área</option>
+              <option v-if="isSuperAdmin" value="SUPERADMIN">Superadmin Global</option>
             </select>
           </div>
         </div>
@@ -1029,7 +1206,7 @@ onMounted(loadAll);
 
             <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input v-model="newUser.is_generalist" type="checkbox" class="w-4 h-4 rounded text-orange-600 focus:ring-orange-500" />
-              Es Generalista TI
+              Es Generalista del Área
             </label>
           </div>
 
@@ -1045,7 +1222,7 @@ onMounted(loadAll);
       <!-- Vista Móvil (< md): Tarjetas de Colaboradores -->
       <div class="md:hidden divide-y divide-slate-100">
         <div
-          v-for="u in users"
+          v-for="u in filteredUsers"
           :key="u.id"
           :class="['p-4 space-y-3', !u.is_active ? 'bg-slate-50/60 opacity-65' : '']"
         >
@@ -1060,7 +1237,9 @@ onMounted(loadAll);
               />
               <div class="min-w-0">
                 <p class="font-bold text-xs text-slate-900 truncate">{{ u.name }}</p>
-                <p class="text-[11px] text-slate-400 truncate">@{{ u.username }} · {{ u.role === 'ADMIN' ? 'Admin' : 'Colaborador' }}</p>
+                <p class="text-[11px] text-slate-400 truncate">
+                  @{{ u.username }} · {{ u.area_name || 'Global' }} · {{ u.role }}
+                </p>
               </div>
             </div>
 
@@ -1079,7 +1258,7 @@ onMounted(loadAll);
                   : 'bg-slate-100/80 text-slate-500 border-slate-200/70'
               ]"
             >
-              {{ u.is_generalist ? 'Generalista TI' : 'Rol Estándar' }}
+              {{ u.is_generalist ? 'Generalista' : 'Rol Estándar' }}
             </button>
 
             <span
@@ -1123,6 +1302,7 @@ onMounted(loadAll);
           <thead class="text-[11px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/70 border-b border-slate-200/70">
             <tr>
               <th class="px-6 py-3.5">Colaborador</th>
+              <th class="px-4 py-3.5">Área</th>
               <th class="px-4 py-3.5">Rol</th>
               <th class="px-4 py-3.5">Generalista</th>
               <th class="px-4 py-3.5">Saldo Actual</th>
@@ -1132,7 +1312,7 @@ onMounted(loadAll);
           </thead>
           <tbody class="divide-y divide-slate-100">
             <tr
-              v-for="u in users"
+              v-for="u in filteredUsers"
               :key="u.id"
               :class="['transition-colors', !u.is_active ? 'bg-slate-50/50 opacity-65' : 'hover:bg-slate-50/70']"
             >
@@ -1151,8 +1331,37 @@ onMounted(loadAll);
                   </div>
                 </div>
               </td>
+              <td class="px-4 py-3.5 text-xs">
+                <select
+                  v-if="isSuperAdmin"
+                  :value="u.area_id ?? ''"
+                  @change="updateUserArea(u, $event.target.value)"
+                  class="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-xs font-semibold text-slate-700 outline-none focus:border-orange-500 cursor-pointer"
+                >
+                  <option v-if="u.role === 'SUPERADMIN'" value="">Global</option>
+                  <option v-for="a in areas" :key="a.id" :value="a.id">
+                    {{ a.name }}
+                  </option>
+                </select>
+                <span
+                  v-else
+                  class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold"
+                >
+                  {{ u.area_name || '—' }}
+                </span>
+              </td>
               <td class="px-4 py-3.5 text-xs font-medium text-slate-600">
-                {{ u.role === 'ADMIN' ? 'Admin' : 'Colaborador' }}
+                <select
+                  v-if="isSuperAdmin"
+                  :value="u.role"
+                  @change="updateUserRole(u, $event.target.value)"
+                  class="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200/90 text-xs font-semibold text-slate-700 outline-none focus:border-orange-500 cursor-pointer"
+                >
+                  <option value="EMPLOYEE">Colaborador</option>
+                  <option value="ADMIN">Admin</option>
+                  <option value="SUPERADMIN">Superadmin</option>
+                </select>
+                <span v-else>{{ u.role === 'ADMIN' ? 'Admin' : 'Colaborador' }}</span>
               </td>
               <td class="px-4 py-3.5">
                 <button
@@ -1213,26 +1422,32 @@ onMounted(loadAll);
     </div>
 
     <!-- ===================================== -->
-    <!-- SECCIÓN 2: AUSENCIAS GLOBALES         -->
+    <!-- SECCIÓN 2: AUSENCIAS                  -->
     <!-- ===================================== -->
     <div v-if="activeSection === 'requests'" class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
       <div class="px-4 sm:px-6 py-4 border-b border-slate-100">
         <h2 class="font-bold text-slate-900 text-sm sm:text-base tracking-tight">
-          Ausencias Agendadas del Equipo
+          Ausencias Agendadas ({{ effectiveAreaLabel }})
         </h2>
         <p class="text-xs text-slate-400 mt-0.5">Edita fechas o cancela cualquier solicitud activa del calendario</p>
       </div>
 
       <!-- Vista Móvil (< md): Tarjetas -->
       <div class="md:hidden divide-y divide-slate-100">
-        <div v-if="allRequests.length === 0" class="p-8 text-center text-xs text-slate-400">
+        <div v-if="filteredRequests.length === 0" class="p-8 text-center text-xs text-slate-400">
           No hay registros agendados actualmente.
         </div>
-        <div v-for="r in allRequests" :key="r.id" class="p-4 space-y-3">
+        <div v-for="r in filteredRequests" :key="r.id" class="p-4 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="{ backgroundColor: r.user_color }"></span>
               <span class="font-bold text-xs text-slate-900 truncate">{{ r.user_name }}</span>
+              <span
+                v-if="isSuperAdmin && r.area_code"
+                class="text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-bold"
+              >
+                {{ r.area_code }}
+              </span>
             </div>
             <span
               :class="[
@@ -1280,6 +1495,7 @@ onMounted(loadAll);
           <thead class="text-[11px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/70 border-b border-slate-200/70">
             <tr>
               <th class="px-6 py-3.5">Colaborador</th>
+              <th v-if="isSuperAdmin" class="px-4 py-3.5">Área</th>
               <th class="px-4 py-3.5">Tipo</th>
               <th class="px-4 py-3.5">Desde</th>
               <th class="px-4 py-3.5">Hasta</th>
@@ -1289,17 +1505,22 @@ onMounted(loadAll);
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
-            <tr v-if="allRequests.length === 0">
-              <td colspan="7" class="px-6 py-10 text-center text-xs text-slate-400">
+            <tr v-if="filteredRequests.length === 0">
+              <td :colspan="isSuperAdmin ? 8 : 7" class="px-6 py-10 text-center text-xs text-slate-400">
                 No hay registros agendados actualmente.
               </td>
             </tr>
-            <tr v-for="r in allRequests" :key="r.id" class="hover:bg-slate-50/70 transition-colors">
+            <tr v-for="r in filteredRequests" :key="r.id" class="hover:bg-slate-50/70 transition-colors">
               <td class="px-6 py-3.5 font-semibold text-xs text-slate-900">
                 <div class="flex items-center gap-2.5">
                   <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="{ backgroundColor: r.user_color }"></span>
                   {{ r.user_name }}
                 </div>
+              </td>
+              <td v-if="isSuperAdmin" class="px-4 py-3.5 text-xs">
+                <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                  {{ r.area_name || '—' }}
+                </span>
               </td>
               <td class="px-4 py-3.5">
                 <span
@@ -1336,6 +1557,94 @@ onMounted(loadAll);
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- ===================================== -->
+    <!-- SECCIÓN ÁREAS (SOLO SUPERADMIN)       -->
+    <!-- ===================================== -->
+    <div v-if="activeSection === 'areas' && isSuperAdmin" class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-100">
+        <h2 class="font-bold text-slate-900 text-sm sm:text-base tracking-tight">
+          Gestión de Áreas / Departamentos
+        </h2>
+        <p class="text-xs text-slate-400 mt-0.5">
+          Cada área tiene su propio calendario, regla de generalistas y administradores independientes
+        </p>
+      </div>
+
+      <form @submit.prevent="createArea" class="p-4 sm:p-6 bg-slate-50/60 border-b border-slate-100 flex flex-col sm:flex-row gap-3 items-end">
+        <div class="flex-1 w-full">
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Nombre del área</label>
+          <input
+            v-model="newArea.name"
+            placeholder="Ej. Contabilidad, Operaciones, Ventas"
+            required
+            class="w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-200/90 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 rounded-xl text-xs text-slate-800 outline-none"
+          />
+        </div>
+        <div class="w-full sm:w-44">
+          <label class="block text-[11px] font-semibold text-slate-500 mb-1">Código corto</label>
+          <input
+            v-model="newArea.code"
+            placeholder="Ej. CONT"
+            maxlength="12"
+            required
+            class="w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-200/90 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 rounded-xl text-xs font-bold uppercase text-slate-800 outline-none"
+          />
+        </div>
+        <button
+          type="submit"
+          class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 bg-linear-to-b from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-xs font-semibold px-4 py-2.5 sm:py-2 rounded-xl shadow-xs shadow-orange-600/20 transition-all active:scale-[0.98] cursor-pointer"
+        >
+          + Crear Área
+        </button>
+      </form>
+
+      <div class="divide-y divide-slate-100">
+        <div
+          v-for="a in areas"
+          :key="a.id"
+          :class="['px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4', !a.is_active ? 'bg-slate-50/60 opacity-65' : '']"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold tracking-wider shrink-0">
+              {{ a.code }}
+            </span>
+            <div class="min-w-0">
+              <p class="font-bold text-xs sm:text-sm text-slate-900 truncate">{{ a.name }}</p>
+              <p class="text-[11px] text-slate-400">
+                {{ countUsersInArea(a.id) }} colaborador(es) activo(s)
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <span
+              :class="[
+                'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold',
+                a.is_active
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                  : 'bg-slate-100 text-slate-500 border border-slate-200/70'
+              ]"
+            >
+              <span class="w-1.5 h-1.5 rounded-full" :class="a.is_active ? 'bg-emerald-500' : 'bg-slate-400'"></span>
+              {{ a.is_active ? 'Activa' : 'Inactiva' }}
+            </span>
+
+            <button
+              @click="toggleAreaActive(a)"
+              :class="[
+                'px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer',
+                a.is_active
+                  ? 'text-red-600 bg-red-50/80 hover:bg-red-100/80'
+                  : 'text-emerald-700 bg-emerald-50/80 hover:bg-emerald-100/80'
+              ]"
+            >
+              {{ a.is_active ? 'Desactivar' : 'Activar' }}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1509,7 +1818,7 @@ onMounted(loadAll);
       :open="modalOpen"
       :edit-request="editingRequest"
       :current-user="currentUser"
-      :users-list="users"
+      :users-list="filteredUsers"
       :holidays="holidays"
       @close="modalOpen = false"
       @saved="loadAll"
